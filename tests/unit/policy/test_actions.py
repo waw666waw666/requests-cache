@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
@@ -505,6 +505,19 @@ def test_is_usable__max_stale(max_stale, usable):
     assert actions.is_usable(cached_response) is usable
 
 
+def test_is_usable__expiration_at_datetime_max():
+    """An expiration at the top of the representable range (e.g. from
+    'Expires: Fri, 31 Dec 9999 23:59:59 GMT') combined with a freshness offset
+    must not raise OverflowError"""
+    request = Request(
+        url='https://img.site.com/base/img.jpg',
+        headers={'Cache-Control': 'max-stale=60'},
+    )
+    actions = CacheActions.from_request('key', request)
+    cached_response = CachedResponse(expires=datetime.max.replace(tzinfo=timezone.utc))
+    assert actions.is_usable(cached_response) is True
+
+
 @pytest.mark.parametrize('min_fresh, usable', [(5, True), (15, False)])
 def test_is_usable__min_fresh(min_fresh, usable):
     """For a response that expires in 10 seconds, it may be either accepted or rejected based on
@@ -577,6 +590,8 @@ def test_is_usable__stale_while_revalidate(stale_while_revalidate, usable):
         ({'Expires': 'garbage'}, 0),
         ({'Expires': ''}, 0),
         ({'Expires': 'Wed, 31 Feb 2099 07:28:00 GMT'}, 0),
+        # A date that overflows the representable range when converted to UTC
+        ({'Expires': 'Fri, 31 Dec 9999 23:59:59 -1200'}, 0),
         ({'Expires': 'garbage', 'Cache-Control': 'max-age=60'}, 60),
     ],
 )

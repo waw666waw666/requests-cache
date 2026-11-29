@@ -187,7 +187,15 @@ class CacheActions(RichMixin):
         else:
             offset = self._directives.get_expire_offset()
 
-        return utcnow() < cached_response.expires + offset
+        try:
+            return utcnow() < cached_response.expires + offset
+        except OverflowError:
+            # The expiration is at the edge of the representable range, so the
+            # offset (from max-stale, min-fresh, stale-if-error, ...) can push
+            # it out of range. A positive offset overflowing the top of the
+            # range means the response effectively never expires; a negative
+            # one underflowing the bottom means it expired long ago.
+            return offset >= timedelta(0)
 
     def update_from_cached_response(
         self,

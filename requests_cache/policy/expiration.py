@@ -16,6 +16,21 @@ DO_NOT_CACHE = 0x0D0E0200020704  # Per RFC 4824
 EXPIRE_IMMEDIATELY = 0
 NEVER_EXPIRE = -1
 
+# Largest delta-seconds value that can be represented as a timedelta
+MAX_DELTA_SECONDS = timedelta(days=999_999_999).total_seconds()
+
+
+def clamp_delta_seconds(seconds: float) -> float:
+    """Clamp a delta-seconds value to the range representable as a ``timedelta``.
+
+    Delta-seconds values come from headers and settings, and a syntactically valid
+    value (e.g. ``max-age=99999999999999999999``) can exceed timedelta's range by
+    many orders of magnitude. Clamping preserves the intent (an extremely long or
+    short offset) instead of raising ``OverflowError``.
+    """
+    return max(-MAX_DELTA_SECONDS, min(MAX_DELTA_SECONDS, seconds))
+
+
 logger = getLogger(__name__)
 
 
@@ -51,10 +66,17 @@ def get_expiration_datetime(
 
     # Otherwise, it must be a timedelta or time in seconds
     if not isinstance(expire_after, timedelta):
-        expire_after = timedelta(seconds=expire_after)
+        expire_after = timedelta(seconds=clamp_delta_seconds(expire_after))
     if negative_delta:
         expire_after = -expire_after
-    return (start_time or utcnow()) + expire_after
+    try:
+        return (start_time or utcnow()) + expire_after
+    except OverflowError:
+        # The offset is in range on its own, but adding it to the start time
+        # crosses the representable datetime range (e.g. a clamped delta-seconds
+        # value added to the current time); saturate at the nearest bound
+        bound = datetime.max if expire_after >= timedelta(0) else datetime.min
+        return bound.replace(tzinfo=timezone.utc)
 
 
 def get_expiration_seconds(expire_after: ExpirationTime) -> int:
@@ -97,7 +119,10 @@ def _parse_http_date(value: str) -> Optional[datetime]:
         expire_after = parsedate_to_datetime(value)
         return expire_after.astimezone(timezone.utc)
     # Can occur when using a cache created with requests-cache <=1.1
-    except (TypeError, ValueError):
+    # OverflowError: a date at the edge of the representable range (e.g.
+    # 'Fri, 31 Dec 9999 23:59:59 -1200') parses, but converting it to UTC
+    # pushes it past datetime.max and raises instead of returning a value
+    except (TypeError, ValueError, OverflowError):
         logger.debug(f'Failed to parse timestamp: {value}')
         return None
 

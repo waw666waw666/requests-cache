@@ -4,10 +4,12 @@ from unittest.mock import patch
 
 import pytest
 
+from requests_cache.policy.directives import CacheDirectives
 from requests_cache.policy.expiration import (
     DO_NOT_CACHE,
     EXPIRE_IMMEDIATELY,
     get_expiration_datetime,
+    get_expiration_seconds,
     get_url_expiration,
     utcnow,
 )
@@ -52,6 +54,35 @@ def test_get_expiration_datetime__httpdate():
     assert get_expiration_datetime('P12Y34M56DT78H90M12.345S', ignore_invalid_httpdate=True) is None
     with pytest.raises(ValueError):
         get_expiration_datetime('P12Y34M56DT78H90M12.345S')
+
+
+def test_get_expiration_datetime__out_of_range_httpdate():
+    """A date that parses but can't be represented once converted to UTC
+    (year 9999 with a negative UTC offset) must be treated like any other
+    invalid HTTP date, not raise OverflowError"""
+    out_of_range = 'Fri, 31 Dec 9999 23:59:59 -1200'
+    assert get_expiration_datetime(out_of_range, ignore_invalid_httpdate=True) is None
+    with pytest.raises(ValueError):
+        get_expiration_datetime(out_of_range)
+
+
+def test_get_expiration_datetime__huge_delta_seconds():
+    """A delta-seconds value beyond timedelta's range (possible in a syntactically
+    valid header like 'max-age=99999999999999999999') must be clamped instead of
+    raising OverflowError"""
+    expires = get_expiration_datetime(10**20)
+    assert expires > utcnow()
+    assert get_expiration_seconds(10**20) > 0
+
+
+def test_cache_directives__huge_delta_seconds():
+    """Same clamping for request/response Cache-Control directives converted
+    via get_expire_offset()"""
+    directives = CacheDirectives.from_headers({'Cache-Control': 'max-stale=99999999999999999999'})
+    assert directives.get_expire_offset() == timedelta(days=999_999_999)
+
+    directives = CacheDirectives.from_headers({'Cache-Control': 'min-fresh=99999999999999999999'})
+    assert directives.get_expire_offset() == -timedelta(days=999_999_999)
 
 
 def test_get_expiration_datetime__empty_string():
